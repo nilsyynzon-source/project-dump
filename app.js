@@ -1,380 +1,782 @@
 'use strict';
 
-// ─── Financial Calculation Engine ───────────────────────────────────────────
+// ─── Config ───────────────────────────────────────────────────────────────────
 
-/**
- * Calculate the required monthly savings (PMT) to reach a future value.
- *
- * Formula: FV = PV*(1+r)^n + PMT*[((1+r)^n - 1)/r]
- * Solving for PMT: PMT = (FV - PV*(1+r)^n) * r / ((1+r)^n - 1)
- *
- * @param {number} currentSavings  - Present value (PV)
- * @param {number} targetAmount    - Future value (FV)
- * @param {number} annualReturnPct - Annual return rate as a percentage
- * @param {number} months          - Number of months to invest
- * @returns {number} Required monthly contribution
- */
-function calcRequiredMonthlySavings(currentSavings, targetAmount, annualReturnPct, months) {
-  if (months <= 0) return NaN;
+const CATEGORIES = {
+  'wave-gaming':    'Wave/Wave Pro – Gaming',
+  'wave-musician':  'Wave/Wave Pro – Musician',
+  'pulse-musician': 'Pulse – Musician',
+};
 
-  const r = annualReturnPct / 100 / 12; // monthly rate
+const PLATFORM_LABELS = {
+  instagram: 'Instagram',
+  tiktok:    'TikTok',
+  youtube:   'YouTube',
+  facebook:  'Facebook',
+};
 
-  if (r === 0) {
-    // No interest: linear savings
-    return (targetAmount - currentSavings) / months;
-  }
+const PLATFORM_ABBR = {
+  instagram: 'IG',
+  tiktok:    'TK',
+  youtube:   'YT',
+  facebook:  'FB',
+};
 
-  const growth = Math.pow(1 + r, months);
-  const pvGrown = currentSavings * growth;
+const SCORE_CRITERIA = [
+  { key: 'nicheFit',          label: 'Niche Fit' },
+  { key: 'cameraPresence',    label: 'Camera Presence' },
+  { key: 'contentQuality',    label: 'Content Quality' },
+  { key: 'ugcSuitability',    label: 'Raw UGC Suitability' },
+  { key: 'conversionAngle',   label: 'Likely Conversion Angle' },
+  { key: 'budgetFit',         label: 'Budget Fit ($200 UGC)' },
+  { key: 'deliveryReliability', label: 'Delivery Reliability' },
+];
 
-  if (pvGrown >= targetAmount) {
-    // Current savings already exceed target with compound growth — no contributions needed
-    return 0;
-  }
+const MAX_SCORE  = SCORE_CRITERIA.length * 5; // 35
+const TIER_A_MIN = 28; // avg ≥ 4.0
+const TIER_B_MIN = 21; // avg ≥ 3.0
 
-  return (targetAmount - pvGrown) * r / (growth - 1);
+const STATUS_LABELS = {
+  researched:  'Researched',
+  shortlisted: 'Shortlisted',
+  outreached:  'Outreached',
+  accepted:    'Accepted',
+  declined:    'Declined',
+};
+
+const WEEKLY_RESEARCH_TARGET = 10; // per category (30 total)
+const WEEKLY_OUTREACH_TARGET = 15; // 5 per category
+
+// ─── State ────────────────────────────────────────────────────────────────────
+
+let state = { creators: [] };
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem('ugc-tool-v1');
+    if (raw) state = JSON.parse(raw);
+  } catch (_) { /* ignore parse errors */ }
 }
 
-/**
- * Build a year-by-year projection of savings.
- *
- * @param {number} currentSavings
- * @param {number} monthlyContribution
- * @param {number} annualReturnPct
- * @param {number} years
- * @param {number} startAge
- * @returns {Array<Object>} One entry per year
- */
-function buildYearlyProjection(currentSavings, monthlyContribution, annualReturnPct, years, startAge) {
-  const r = annualReturnPct / 100 / 12;
-  const rows = [];
-  let balance = currentSavings;
-  let totalContributed = currentSavings;
-  const currentYear = new Date().getFullYear();
-
-  for (let y = 1; y <= years; y++) {
-    const openingBalance = balance;
-    let yearlyContribution = 0;
-    let yearlyReturns = 0;
-
-    for (let m = 0; m < 12; m++) {
-      const monthReturn = balance * r;
-      yearlyReturns += monthReturn;
-      balance += monthReturn + monthlyContribution;
-      yearlyContribution += monthlyContribution;
-    }
-
-    totalContributed += yearlyContribution;
-    const totalReturns = balance - totalContributed;
-
-    rows.push({
-      age: startAge + y,
-      year: currentYear + y,
-      monthlyContribution,
-      yearlyContribution,
-      totalContributed,
-      totalReturns: Math.max(0, totalReturns),
-      balance,
-    });
-  }
-
-  return rows;
+function saveState() {
+  localStorage.setItem('ugc-tool-v1', JSON.stringify(state));
 }
 
-/**
- * Format a number as a US dollar string.
- */
-function fmt(n) {
-  if (!isFinite(n)) return '—';
-  return '$' + Math.round(n).toLocaleString('en-US');
+// ─── Utilities ────────────────────────────────────────────────────────────────
+
+function uid() {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 }
 
-/**
- * Format a percentage.
- */
-function fmtPct(n) {
-  return n.toFixed(1) + '%';
+function escHtml(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
-// ─── Chart ────────────────────────────────────────────────────────────────
-
-let chartInstance = null;
-
-function renderChart(rows, targetAmount) {
-  const ctx = document.getElementById('savingsChart').getContext('2d');
-
-  const labels = rows.map(r => `Age ${r.age} (${r.year})`);
-  const balances = rows.map(r => Math.round(r.balance));
-  const contributed = rows.map(r => Math.round(r.totalContributed));
-  const targetLine = rows.map(() => Math.round(targetAmount));
-
-  if (chartInstance) chartInstance.destroy();
-
-  chartInstance = new Chart(ctx, {
-    type: 'line',
-    data: {
-      labels,
-      datasets: [
-        {
-          label: 'Projected Total Savings',
-          data: balances,
-          borderColor: '#4f46e5',
-          backgroundColor: 'rgba(79, 70, 229, 0.08)',
-          fill: true,
-          tension: 0.3,
-          pointRadius: rows.length > 30 ? 0 : 3,
-        },
-        {
-          label: 'Total Contributed',
-          data: contributed,
-          borderColor: '#10b981',
-          backgroundColor: 'rgba(16, 185, 129, 0.08)',
-          fill: true,
-          tension: 0.3,
-          pointRadius: rows.length > 30 ? 0 : 3,
-        },
-        {
-          label: 'Target',
-          data: targetLine,
-          borderColor: '#ef4444',
-          borderDash: [6, 4],
-          borderWidth: 2,
-          pointRadius: 0,
-          fill: false,
-        },
-      ],
-    },
-    options: {
-      responsive: true,
-      interaction: { mode: 'index', intersect: false },
-      plugins: {
-        legend: { position: 'top' },
-        tooltip: {
-          callbacks: {
-            label: ctx => ` ${ctx.dataset.label}: ${fmt(ctx.raw)}`,
-          },
-        },
-      },
-      scales: {
-        y: {
-          ticks: {
-            callback: v => {
-              if (v >= 1_000_000) return '$' + (v / 1_000_000).toFixed(1) + 'M';
-              if (v >= 1_000) return '$' + (v / 1_000).toFixed(0) + 'K';
-              return '$' + v;
-            },
-          },
-        },
-      },
-    },
-  });
+function fmtFollowers(n) {
+  if (!n) return '—';
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
+  if (n >= 1_000)     return (n / 1_000).toFixed(1) + 'K';
+  return String(n);
 }
 
-// ─── UI Rendering ────────────────────────────────────────────────────────────
+function calcTier(total) {
+  if (total >= TIER_A_MIN) return 'A';
+  if (total >= TIER_B_MIN) return 'B';
+  return 'C';
+}
 
-function renderSummaryCards(data) {
-  const { monthlyNeeded, years, targetAmount, monthlyIncome, monthlyExpenses,
-          currentSavings, annualReturn, finalBalance, totalContributed } = data;
+function calcTotalScore(scores) {
+  return SCORE_CRITERIA.reduce((s, c) => s + (scores[c.key] || 0), 0);
+}
 
-  const disposable = monthlyIncome - monthlyExpenses;
-  const savingsRate = monthlyIncome > 0 ? (monthlyNeeded / monthlyIncome) * 100 : 0;
-  const investmentGrowth = finalBalance - totalContributed;
+function getWeekBounds() {
+  const now  = new Date();
+  const day  = now.getDay(); // 0=Sun
+  const mon  = new Date(now);
+  mon.setDate(now.getDate() - ((day + 6) % 7));
+  mon.setHours(0, 0, 0, 0);
+  const sun = new Date(mon);
+  sun.setDate(mon.getDate() + 6);
+  sun.setHours(23, 59, 59, 999);
+  return { start: mon.getTime(), end: sun.getTime() };
+}
 
-  const cards = [
-    {
-      label: 'Monthly Savings Needed',
-      value: fmt(monthlyNeeded),
-      sub: `${fmtPct(savingsRate)} of your income`,
-      color: monthlyNeeded > disposable ? 'red' : 'green',
-      icon: '💰',
-    },
-    {
-      label: 'Time to Goal',
-      value: `${years} years`,
-      sub: `${years * 12} monthly contributions`,
-      color: 'blue',
-      icon: '⏱',
-    },
-    {
-      label: 'Target Amount',
-      value: fmt(targetAmount),
-      sub: `Starting from ${fmt(currentSavings)}`,
-      color: 'purple',
-      icon: '🎯',
-    },
-    {
-      label: 'Investment Growth',
-      value: fmt(investmentGrowth),
-      sub: `${fmtPct(annualReturn)}% annual return`,
-      color: 'teal',
-      icon: '📈',
-    },
-  ];
+function getWeekLabel() {
+  const { start, end } = getWeekBounds();
+  const fmt = (ts) => new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const year = new Date(end).getFullYear();
+  return `${fmt(start)} – ${fmt(end)}, ${year}`;
+}
 
-  const container = document.getElementById('summaryCards');
-  container.innerHTML = cards.map(c => `
-    <div class="summary-card card color-${c.color}">
-      <div class="card-icon">${c.icon}</div>
-      <div class="card-value">${c.value}</div>
-      <div class="card-label">${c.label}</div>
-      <div class="card-sub">${c.sub}</div>
+function isThisWeek(ts) {
+  const { start, end } = getWeekBounds();
+  return ts >= start && ts <= end;
+}
+
+// ─── Scoring UI ───────────────────────────────────────────────────────────────
+
+function buildScoringGrid() {
+  const grid = document.getElementById('scoringGrid');
+  grid.innerHTML = SCORE_CRITERIA.map(c => `
+    <div class="score-row">
+      <span class="score-crit-label">${c.label}</span>
+      <div class="score-radio-group">
+        ${[1, 2, 3, 4, 5].map(v => `
+          <label class="score-radio-label" title="${scoreTip(c.key, v)}">
+            <input type="radio" name="sc_${c.key}" value="${v}" />
+            <span class="score-radio-pip">${v}</span>
+          </label>
+        `).join('')}
+      </div>
+      <span class="score-picked" id="spv_${c.key}">—</span>
     </div>
   `).join('');
+
+  grid.querySelectorAll('input[type="radio"]').forEach(r =>
+    r.addEventListener('change', refreshScoreSummary)
+  );
 }
 
-function renderBudgetAnalysis(data) {
-  const { monthlyIncome, monthlyExpenses, monthlyNeeded } = data;
-  const disposable = monthlyIncome - monthlyExpenses;
-  const remaining = disposable - monthlyNeeded;
-  const isAffordable = remaining >= 0;
+function scoreTip(key, v) {
+  const tips = {
+    nicheFit:            ['Unrelated niche', 'Weak fit', 'Moderate fit', 'Good fit', 'Perfect niche match'],
+    cameraPresence:      ['Uncomfortable on cam', 'Stiff / awkward', 'Decent', 'Confident', 'Natural & magnetic'],
+    contentQuality:      ['Poor quality', 'Below average', 'Average', 'Polished', 'High production value'],
+    ugcSuitability:      ['Not ad-ready', 'Needs work', 'Usable', 'Good raw UGC', 'Ready-to-license content'],
+    conversionAngle:     ['No clear hook', 'Weak angle', 'Some potential', 'Clear angle', 'Strong conversion hook'],
+    budgetFit:           ['Expects $1k+', 'Likely $500+', 'Maybe $300', 'Probably $200', 'Ideal $200 fit'],
+    deliveryReliability: ['Very unreliable', 'Questionable', 'Uncertain', 'Probably reliable', 'Very dependable'],
+  };
+  return `${v} – ${(tips[key] || [])[v - 1] || ''}`;
+}
 
-  const incomeBarW = 100;
-  const expensesBarW = monthlyIncome > 0 ? Math.min(100, (monthlyExpenses / monthlyIncome) * 100) : 0;
-  const savingsBarW = monthlyIncome > 0 ? Math.min(100, (monthlyNeeded / monthlyIncome) * 100) : 0;
+function refreshScoreSummary() {
+  let total = 0;
+  let allSet = true;
 
-  document.getElementById('budgetAnalysis').innerHTML = `
-    <div class="budget-row">
-      <span class="budget-label">Monthly Income</span>
-      <span class="budget-amount">${fmt(monthlyIncome)}</span>
+  SCORE_CRITERIA.forEach(c => {
+    const sel = document.querySelector(`input[name="sc_${c.key}"]:checked`);
+    const valEl = document.getElementById(`spv_${c.key}`);
+    if (sel) {
+      const v = parseInt(sel.value, 10);
+      total += v;
+      valEl.textContent = v;
+      valEl.className = `score-picked score-v${v}`;
+    } else {
+      valEl.textContent = '—';
+      valEl.className = 'score-picked';
+      allSet = false;
+    }
+  });
+
+  const totalEl = document.getElementById('totalScoreDisplay');
+  const tierEl  = document.getElementById('tierDisplay');
+
+  if (allSet) {
+    const tier = calcTier(total);
+    totalEl.textContent = `${total} / ${MAX_SCORE}`;
+    tierEl.textContent  = `${tier}-Tier`;
+    tierEl.className    = `tier-badge tier-${tier.toLowerCase()}`;
+  } else {
+    totalEl.textContent = '—';
+    tierEl.textContent  = '—';
+    tierEl.className    = 'tier-badge';
+  }
+}
+
+function readScores() {
+  const scores = {};
+  SCORE_CRITERIA.forEach(c => {
+    const sel = document.querySelector(`input[name="sc_${c.key}"]:checked`);
+    scores[c.key] = sel ? parseInt(sel.value, 10) : 0;
+  });
+  return scores;
+}
+
+function applyScores(scores) {
+  SCORE_CRITERIA.forEach(c => {
+    const v = scores[c.key] || 0;
+    if (v > 0) {
+      const radio = document.querySelector(`input[name="sc_${c.key}"][value="${v}"]`);
+      if (radio) radio.checked = true;
+    }
+  });
+  refreshScoreSummary();
+}
+
+function clearScores() {
+  document.querySelectorAll('#scoringGrid input[type="radio"]').forEach(r => r.checked = false);
+  refreshScoreSummary();
+}
+
+// ─── CRUD ─────────────────────────────────────────────────────────────────────
+
+function upsertCreator(data) {
+  const now = Date.now();
+  if (data.id) {
+    state.creators = state.creators.map(c =>
+      c.id === data.id ? { ...c, ...data, updatedAt: now } : c
+    );
+  } else {
+    state.creators.push({
+      ...data,
+      id:        uid(),
+      status:    'researched',
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  saveState();
+}
+
+function deleteCreator(id) {
+  state.creators = state.creators.filter(c => c.id !== id);
+  saveState();
+}
+
+function setStatus(id, status) {
+  state.creators = state.creators.map(c =>
+    c.id === id ? { ...c, status, updatedAt: Date.now() } : c
+  );
+  saveState();
+}
+
+// ─── Form ─────────────────────────────────────────────────────────────────────
+
+function resetForm() {
+  document.getElementById('creatorForm').reset();
+  document.getElementById('editId').value = '';
+  document.getElementById('formTitle').textContent = 'Add New Creator';
+  document.getElementById('formSubmitBtn').textContent = 'Save Creator';
+  clearScores();
+}
+
+function populateForm(creator) {
+  document.getElementById('editId').value      = creator.id;
+  document.getElementById('fName').value       = creator.name        || '';
+  document.getElementById('fUrl').value        = creator.url         || '';
+  document.getElementById('fCategory').value   = creator.category    || '';
+  document.getElementById('fFollowers').value  = creator.followers   || '';
+  document.getElementById('fLocation').value   = creator.location    || '';
+  document.getElementById('fGender').value     = creator.gender      || '';
+  document.getElementById('fRecent').value     = creator.recentPosts || 'yes';
+  document.getElementById('fCompeting').value  = creator.competing   || 'no';
+  document.getElementById('fNotes').value      = creator.notes       || '';
+
+  document.querySelectorAll('input[name="platform"]').forEach(cb => {
+    cb.checked = (creator.platforms || []).includes(cb.value);
+  });
+
+  applyScores(creator.scores || {});
+  document.getElementById('formTitle').textContent     = 'Edit Creator';
+  document.getElementById('formSubmitBtn').textContent = 'Update Creator';
+}
+
+document.getElementById('creatorForm').addEventListener('submit', function (e) {
+  e.preventDefault();
+
+  const name = document.getElementById('fName').value.trim();
+  const cat  = document.getElementById('fCategory').value;
+  if (!name || !cat) {
+    alert('Please fill in Name and Category.');
+    return;
+  }
+
+  const scores   = readScores();
+  const total    = calcTotalScore(scores);
+  const platforms = [...document.querySelectorAll('input[name="platform"]:checked')].map(cb => cb.value);
+
+  const data = {
+    id:          document.getElementById('editId').value || null,
+    name,
+    url:         document.getElementById('fUrl').value.trim(),
+    platforms,
+    category:    cat,
+    followers:   parseInt(document.getElementById('fFollowers').value, 10) || 0,
+    location:    document.getElementById('fLocation').value.trim(),
+    gender:      document.getElementById('fGender').value,
+    recentPosts: document.getElementById('fRecent').value,
+    competing:   document.getElementById('fCompeting').value,
+    notes:       document.getElementById('fNotes').value.trim(),
+    scores,
+    totalScore:  total,
+    tier:        calcTier(total),
+  };
+
+  upsertCreator(data);
+  resetForm();
+  switchTab('creators');
+});
+
+document.getElementById('cancelEdit').addEventListener('click', function () {
+  resetForm();
+  switchTab('creators');
+});
+
+// ─── Tabs ─────────────────────────────────────────────────────────────────────
+
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach(t =>
+    t.classList.toggle('active', t.dataset.tab === name)
+  );
+  document.querySelectorAll('.tab-content').forEach(s =>
+    s.classList.toggle('active', s.id === `tab-${name}`)
+  );
+  if (name === 'dashboard') renderDashboard();
+  if (name === 'creators')  renderCreatorList();
+  if (name === 'shortlist') renderShortlist();
+  if (name === 'outreach')  renderOutreach();
+}
+
+document.querySelectorAll('.tab').forEach(tab =>
+  tab.addEventListener('click', () => switchTab(tab.dataset.tab))
+);
+
+// ─── Dashboard ────────────────────────────────────────────────────────────────
+
+function renderDashboard() {
+  const week     = getWeekBounds();
+  const thisWeek = state.creators.filter(c => c.createdAt >= week.start && c.createdAt <= week.end);
+  const outreachedThisWeek = state.creators.filter(c =>
+    ['outreached', 'accepted'].includes(c.status) &&
+    (c.updatedAt || c.createdAt) >= week.start
+  );
+  const shortlisted = state.creators.filter(c =>
+    ['shortlisted', 'outreached', 'accepted'].includes(c.status)
+  );
+
+  const stats = [
+    { label: 'Researched This Week', value: thisWeek.length,            target: 30,                       color: 'blue' },
+    { label: 'Total in Database',    value: state.creators.length,      target: null,                     color: 'purple' },
+    { label: 'Shortlisted',          value: shortlisted.length,         target: WEEKLY_OUTREACH_TARGET,   color: 'green' },
+    { label: 'Outreached This Week', value: outreachedThisWeek.length,  target: WEEKLY_OUTREACH_TARGET,   color: 'teal' },
+  ];
+
+  document.getElementById('dashStats').innerHTML = stats.map(s => `
+    <div class="stat-card card color-${s.color}">
+      <div class="stat-value">
+        ${s.value}${s.target ? `<span class="stat-denom"> / ${s.target}</span>` : ''}
+      </div>
+      <div class="stat-label">${s.label}</div>
+      ${s.target ? `
+        <div class="stat-bar-track">
+          <div class="stat-bar" style="width:${Math.min(100, (s.value / s.target) * 100)}%"></div>
+        </div>
+      ` : ''}
     </div>
-    <div class="budget-bar-track"><div class="budget-bar income" style="width:${incomeBarW}%"></div></div>
+  `).join('');
 
-    <div class="budget-row">
-      <span class="budget-label">Monthly Expenses</span>
-      <span class="budget-amount">${fmt(monthlyExpenses)}</span>
-    </div>
-    <div class="budget-bar-track"><div class="budget-bar expenses" style="width:${expensesBarW}%"></div></div>
+  // Per-category weekly progress
+  document.getElementById('weeklyProgress').innerHTML = Object.entries(CATEGORIES).map(([key, label]) => {
+    const catThisWeek = thisWeek.filter(c => c.category === key).length;
+    const pct = Math.min(100, (catThisWeek / WEEKLY_RESEARCH_TARGET) * 100);
+    return `
+      <div class="prog-item">
+        <div class="prog-item-hd">
+          <span>${label}</span>
+          <span class="prog-count">${catThisWeek} / ${WEEKLY_RESEARCH_TARGET}</span>
+        </div>
+        <div class="prog-track"><div class="prog-fill" style="width:${pct}%"></div></div>
+      </div>
+    `;
+  }).join('');
 
-    <div class="budget-row">
-      <span class="budget-label">Required Savings</span>
-      <span class="budget-amount">${fmt(monthlyNeeded)}</span>
-    </div>
-    <div class="budget-bar-track"><div class="budget-bar savings" style="width:${savingsBarW}%"></div></div>
+  // Category breakdown totals
+  document.getElementById('categoryBreakdown').innerHTML = Object.entries(CATEGORIES).map(([key, label]) => {
+    const all   = state.creators.filter(c => c.category === key);
+    const sl    = all.filter(c => ['shortlisted', 'outreached', 'accepted'].includes(c.status));
+    const aCount = all.filter(c => c.tier === 'A').length;
+    const bCount = all.filter(c => c.tier === 'B').length;
+    return `
+      <div class="cat-row">
+        <span class="cat-row-label">${label}</span>
+        <div class="cat-pills">
+          <span class="pill pill-grey">${all.length} total</span>
+          <span class="pill pill-a">A: ${aCount}</span>
+          <span class="pill pill-b">B: ${bCount}</span>
+          <span class="pill pill-green">${sl.length} shortlisted</span>
+        </div>
+      </div>
+    `;
+  }).join('');
 
-    <div class="budget-divider"></div>
-    <div class="budget-row ${isAffordable ? 'positive' : 'negative'}">
-      <span class="budget-label"><strong>${isAffordable ? 'Remaining Each Month' : 'Monthly Shortfall'}</strong></span>
-      <span class="budget-amount"><strong>${fmt(Math.abs(remaining))}</strong></span>
+  // A-tier highlight
+  const aTier = state.creators
+    .filter(c => c.tier === 'A')
+    .sort((a, b) => (b.totalScore || 0) - (a.totalScore || 0))
+    .slice(0, 6);
+
+  document.getElementById('dashATier').innerHTML = aTier.length
+    ? `<div class="mini-grid">${aTier.map(miniCard).join('')}</div>`
+    : '<p class="empty">No A-tier creators yet. Add and score creators to see them here.</p>';
+}
+
+function miniCard(c) {
+  return `
+    <div class="mini-card">
+      <div class="mini-card-top">
+        <span class="mini-name">${escHtml(c.name)}</span>
+        <span class="tier-badge tier-${c.tier.toLowerCase()}">${c.tier}-Tier</span>
+      </div>
+      <div class="mini-meta">${CATEGORIES[c.category] || c.category}</div>
+      ${c.followers ? `<div class="mini-meta">${fmtFollowers(c.followers)} followers</div>` : ''}
+      <div class="mini-score">${c.totalScore} / ${MAX_SCORE}</div>
     </div>
-    ${!isAffordable ? `<p class="warning-text">Your required savings exceeds your disposable income. Consider adjusting your target, extending your timeline, or finding ways to increase income or reduce expenses.</p>` : ''}
   `;
 }
 
-function renderRecommendations(data) {
-  const { monthlyNeeded, monthlyIncome, monthlyExpenses, years, annualReturn,
-          targetAmount, currentSavings, savingsRate } = data;
-  const disposable = monthlyIncome - monthlyExpenses;
-  const tips = [];
+// ─── Creator List ─────────────────────────────────────────────────────────────
 
-  if (monthlyNeeded > disposable) {
-    const shortfall = monthlyNeeded - disposable;
-    tips.push(`<span class="tag tag-red">Action Required</span> You're short by <strong>${fmt(shortfall)}/month</strong>. Consider extending your timeline, increasing income, or reducing target.`);
-  }
+function filteredCreators() {
+  const q        = (document.getElementById('searchInput')?.value || '').toLowerCase();
+  const cat      = document.getElementById('filterCategory')?.value || '';
+  const tier     = document.getElementById('filterTier')?.value || '';
+  const status   = document.getElementById('filterStatus')?.value || '';
+  const platform = document.getElementById('filterPlatform')?.value || '';
 
-  if (savingsRate > 30) {
-    tips.push(`<span class="tag tag-orange">High Rate</span> Saving ${fmtPct(savingsRate)} of income is ambitious. Build a 3–6 month emergency fund first if you haven't already.`);
-  } else if (savingsRate <= 20) {
-    tips.push(`<span class="tag tag-green">On Track</span> Saving ${fmtPct(savingsRate)} of income is achievable. Automate contributions on payday to stay consistent.`);
-  }
-
-  if (annualReturn >= 7) {
-    tips.push(`<span class="tag tag-blue">Investment</span> A ${fmtPct(annualReturn)} return requires stock market exposure. Consider low-cost index funds (e.g. S&P 500 ETFs). Past returns don't guarantee future results.`);
-  }
-
-  if (currentSavings === 0) {
-    tips.push(`<span class="tag tag-purple">Start</span> Even a small initial deposit matters — it starts the compound growth clock immediately.`);
-  }
-
-  const taxAdvantaged = [];
-  if (monthlyIncome > 0) taxAdvantaged.push('401(k) or 403(b) up to employer match first');
-  taxAdvantaged.push('Max out an IRA ($7,000/year in 2024)');
-  if (taxAdvantaged.length > 0) {
-    tips.push(`<span class="tag tag-indigo">Tax Savings</span> Prioritize tax-advantaged accounts: ${taxAdvantaged.join(', ')}.`);
-  }
-
-  tips.push(`<span class="tag tag-teal">Compounding</span> <strong>${fmtPct((1 - (data.totalContributed / data.finalBalance)) * 100)}</strong> of your final balance will come from investment returns — compounding is working for you.`);
-
-  const list = document.getElementById('recommendations');
-  list.innerHTML = tips.map(t => `<li>${t}</li>`).join('');
+  return state.creators
+    .filter(c => {
+      if (q && ![c.name, c.url, c.notes, c.location].some(f => f?.toLowerCase().includes(q))) return false;
+      if (cat      && c.category !== cat)                             return false;
+      if (tier     && c.tier !== tier)                               return false;
+      if (status   && c.status !== status)                           return false;
+      if (platform && !(c.platforms || []).includes(platform))       return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const tierOrder = { A: 0, B: 1, C: 2 };
+      const td = (tierOrder[a.tier] ?? 3) - (tierOrder[b.tier] ?? 3);
+      return td !== 0 ? td : (b.totalScore || 0) - (a.totalScore || 0);
+    });
 }
 
-function renderBreakdownTable(rows, targetAmount) {
-  const tbody = document.getElementById('breakdownBody');
-  tbody.innerHTML = rows.map(r => {
-    const progress = Math.min(100, (r.balance / targetAmount) * 100);
-    const reached = r.balance >= targetAmount;
+function renderCreatorList() {
+  const creators = filteredCreators();
+  const countEl  = document.getElementById('creatorCount');
+  countEl.textContent = `${creators.length} creator${creators.length !== 1 ? 's' : ''}`;
+
+  const container = document.getElementById('creatorList');
+  if (!creators.length) {
+    container.innerHTML = '<div class="card empty">No creators match your filters. Try clearing some filters or add new creators.</div>';
+    return;
+  }
+
+  container.innerHTML = `<div class="creator-grid">${creators.map(creatorCard).join('')}</div>`;
+
+  container.querySelectorAll('[data-edit]').forEach(btn =>
+    btn.addEventListener('click', () => startEdit(btn.dataset.edit))
+  );
+  container.querySelectorAll('[data-delete]').forEach(btn =>
+    btn.addEventListener('click', () => {
+      if (confirm(`Delete "${btn.dataset.name}"?`)) {
+        deleteCreator(btn.dataset.delete);
+        renderCreatorList();
+        renderDashboard();
+      }
+    })
+  );
+  container.querySelectorAll('[data-setstatus]').forEach(sel =>
+    sel.addEventListener('change', () => {
+      setStatus(sel.dataset.setstatus, sel.value);
+      renderCreatorList();
+    })
+  );
+}
+
+function creatorCard(c) {
+  const platformBadges = (c.platforms || [])
+    .map(p => `<span class="plat-badge plat-${p}">${PLATFORM_ABBR[p] || p}</span>`)
+    .join('');
+
+  const scoreRows = SCORE_CRITERIA.map(cr => {
+    const v = c.scores?.[cr.key] || 0;
+    const dots = [1,2,3,4,5].map(i =>
+      `<span class="dot ${i <= v ? `dot-fill dot-v${v}` : ''}"></span>`
+    ).join('');
     return `
-      <tr class="${reached ? 'goal-reached' : ''}">
-        <td>${r.age}</td>
-        <td>${r.year}</td>
-        <td>${fmt(r.monthlyContribution)}</td>
-        <td>${fmt(r.totalContributed)}</td>
-        <td>${fmt(r.totalReturns)}</td>
-        <td><strong>${fmt(r.balance)}</strong></td>
-        <td>
-          <div class="progress-bar-track">
-            <div class="progress-bar-fill" style="width:${progress}%"></div>
-          </div>
-          <span class="progress-label">${progress.toFixed(0)}%</span>
-        </td>
-      </tr>
+      <div class="score-detail-row">
+        <span class="score-detail-lbl">${cr.label}</span>
+        <div class="score-dots">${dots}</div>
+        <span class="score-detail-val score-v${v}">${v || '—'}</span>
+      </div>
     `;
   }).join('');
+
+  const flags = [];
+  if ((c.followers || 0) > 100_000) flags.push('<span class="flag flag-red">100k+ followers</span>');
+  if (c.recentPosts === 'no')       flags.push('<span class="flag flag-warn">Inactive</span>');
+  if (c.competing === 'yes')        flags.push('<span class="flag flag-warn">Many brand deals</span>');
+  if (c.recentPosts === 'yes')      flags.push('<span class="flag flag-ok">Active</span>');
+
+  const urlHtml = c.url
+    ? `<a href="${escHtml(c.url)}" target="_blank" rel="noopener" class="creator-url">${escHtml(c.url)}</a>`
+    : '';
+
+  return `
+    <div class="creator-card card tier-left-${c.tier?.toLowerCase()}">
+      <div class="creator-card-top">
+        <div class="creator-info">
+          <div class="creator-name-row">
+            <span class="creator-name">${escHtml(c.name)}</span>
+            ${platformBadges}
+          </div>
+          <div class="creator-meta-row">
+            <span class="cat-pill">${CATEGORIES[c.category] || c.category}</span>
+            ${c.followers ? `<span>${fmtFollowers(c.followers)} followers</span>` : ''}
+            ${c.location   ? `<span>${escHtml(c.location)}</span>` : ''}
+            ${c.gender     ? `<span>${escHtml(c.gender)}</span>` : ''}
+          </div>
+          ${urlHtml}
+        </div>
+        <div class="creator-score-col">
+          <span class="tier-badge tier-${c.tier?.toLowerCase()}">${c.tier || '?'}-Tier</span>
+          <span class="score-big">${c.totalScore || 0}<span class="score-max"> / ${MAX_SCORE}</span></span>
+        </div>
+      </div>
+
+      <div class="score-details">${scoreRows}</div>
+
+      ${flags.length ? `<div class="flags-row">${flags.join('')}</div>` : ''}
+      ${c.notes ? `<p class="creator-notes">${escHtml(c.notes)}</p>` : ''}
+
+      <div class="creator-card-footer">
+        <select class="status-select" data-setstatus="${c.id}">
+          ${Object.entries(STATUS_LABELS).map(([v, l]) =>
+            `<option value="${v}" ${c.status === v ? 'selected' : ''}>${l}</option>`
+          ).join('')}
+        </select>
+        <div class="card-btns">
+          <button class="btn-sm btn-ghost" data-edit="${c.id}">Edit</button>
+          <button class="btn-sm btn-danger" data-delete="${c.id}" data-name="${escHtml(c.name)}">Delete</button>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
-// ─── Form Handler ────────────────────────────────────────────────────────────
+function startEdit(id) {
+  const creator = state.creators.find(c => c.id === id);
+  if (!creator) return;
+  populateForm(creator);
+  switchTab('add');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
 
-document.getElementById('plannerForm').addEventListener('submit', function (e) {
-  e.preventDefault();
+// ─── Filters ─────────────────────────────────────────────────────────────────
 
-  const currentAge     = parseInt(document.getElementById('currentAge').value, 10);
-  const targetAge      = parseInt(document.getElementById('targetAge').value, 10);
-  const currentSavings = parseFloat(document.getElementById('currentSavings').value);
-  const targetAmount   = parseFloat(document.getElementById('targetAmount').value);
-  const monthlyIncome  = parseFloat(document.getElementById('monthlyIncome').value);
-  const monthlyExpenses= parseFloat(document.getElementById('monthlyExpenses').value);
-  const annualReturn   = parseFloat(document.getElementById('annualReturn').value);
-  const inflationRate  = parseFloat(document.getElementById('inflationRate').value);
-
-  // Validation
-  if (targetAge <= currentAge) {
-    alert('Target age must be greater than current age.');
-    return;
+['searchInput', 'filterCategory', 'filterTier', 'filterStatus', 'filterPlatform'].forEach(id => {
+  const el = document.getElementById(id);
+  if (el) {
+    el.addEventListener('input',  renderCreatorList);
+    el.addEventListener('change', renderCreatorList);
   }
-  if (targetAmount <= currentSavings) {
-    alert('Target amount must be greater than your current savings.');
-    return;
-  }
-
-  const years  = targetAge - currentAge;
-  const months = years * 12;
-
-  // Inflation-adjusted return
-  const realReturn    = ((1 + annualReturn / 100) / (1 + inflationRate / 100) - 1) * 100;
-  const monthlyNeeded = calcRequiredMonthlySavings(currentSavings, targetAmount, annualReturn, months);
-  const rows          = buildYearlyProjection(currentSavings, monthlyNeeded, annualReturn, years, currentAge);
-
-  const finalRow       = rows[rows.length - 1];
-  const finalBalance   = finalRow ? finalRow.balance : currentSavings;
-  const totalContributed = finalRow ? finalRow.totalContributed : currentSavings;
-  const savingsRate    = monthlyIncome > 0 ? (monthlyNeeded / monthlyIncome) * 100 : 0;
-
-  const data = {
-    currentAge, targetAge, currentSavings, targetAmount,
-    monthlyIncome, monthlyExpenses, annualReturn, inflationRate,
-    realReturn, years, months, monthlyNeeded, rows,
-    finalBalance, totalContributed, savingsRate,
-  };
-
-  // Render results
-  renderSummaryCards(data);
-  renderBudgetAnalysis(data);
-  renderRecommendations(data);
-  renderBreakdownTable(rows, targetAmount);
-  renderChart(rows, targetAmount);
-
-  // Show results section
-  const resultsEl = document.getElementById('results');
-  resultsEl.classList.remove('hidden');
-  resultsEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
+
+// ─── Shortlist ────────────────────────────────────────────────────────────────
+
+function renderShortlist() {
+  const html = Object.entries(CATEGORIES).map(([key, label]) => {
+    const top5 = state.creators
+      .filter(c => c.category === key)
+      .sort((a, b) => {
+        const to = { A: 0, B: 1, C: 2 };
+        const td = (to[a.tier] ?? 3) - (to[b.tier] ?? 3);
+        return td !== 0 ? td : (b.totalScore || 0) - (a.totalScore || 0);
+      })
+      .slice(0, 5);
+
+    const aCnt = top5.filter(c => c.tier === 'A').length;
+    const bCnt = top5.filter(c => c.tier === 'B').length;
+
+    return `
+      <div class="card shortlist-cat">
+        <div class="shortlist-cat-hd">
+          <h2>${label}</h2>
+          <div class="shortlist-pills">
+            <span class="pill pill-a">A: ${aCnt}</span>
+            <span class="pill pill-b">B: ${bCnt}</span>
+          </div>
+        </div>
+        ${top5.length
+          ? `<div class="shortlist-rows">${top5.map((c, i) => shortlistRow(c, i + 1)).join('')}</div>`
+          : '<p class="empty">No creators in this category yet.</p>'
+        }
+      </div>
+    `;
+  }).join('');
+
+  document.getElementById('shortlistContent').innerHTML = html;
+
+  // Status change in shortlist
+  document.querySelectorAll('#shortlistContent [data-setstatus]').forEach(sel =>
+    sel.addEventListener('change', () => {
+      setStatus(sel.dataset.setstatus, sel.value);
+      renderShortlist();
+    })
+  );
+}
+
+function shortlistRow(c, rank) {
+  const platformBadges = (c.platforms || [])
+    .map(p => `<span class="plat-badge plat-${p}">${PLATFORM_ABBR[p] || p}</span>`)
+    .join('');
+  const urlHtml = c.url
+    ? `<a href="${escHtml(c.url)}" target="_blank" rel="noopener">${escHtml(c.url)}</a>`
+    : '';
+
+  return `
+    <div class="shortlist-row tier-left-${c.tier?.toLowerCase()}">
+      <span class="shortlist-rank">#${rank}</span>
+      <div class="shortlist-info">
+        <div class="shortlist-name-row">
+          <strong>${escHtml(c.name)}</strong>
+          ${platformBadges}
+          <span class="tier-badge tier-${c.tier?.toLowerCase()}">${c.tier}-Tier</span>
+        </div>
+        <div class="shortlist-meta">
+          ${c.followers ? fmtFollowers(c.followers) + ' followers' : ''}
+          ${c.location  ? ' · ' + escHtml(c.location) : ''}
+        </div>
+        ${urlHtml ? `<div class="shortlist-url">${urlHtml}</div>` : ''}
+        ${c.notes ? `<div class="shortlist-notes">${escHtml(c.notes)}</div>` : ''}
+      </div>
+      <div class="shortlist-score-col">
+        <span class="score-big">${c.totalScore || 0}<span class="score-max"> / ${MAX_SCORE}</span></span>
+      </div>
+      <select class="status-select" data-setstatus="${c.id}">
+        ${Object.entries(STATUS_LABELS).map(([v, l]) =>
+          `<option value="${v}" ${c.status === v ? 'selected' : ''}>${l}</option>`
+        ).join('')}
+      </select>
+    </div>
+  `;
+}
+
+// ─── Outreach ─────────────────────────────────────────────────────────────────
+
+function renderOutreach() {
+  // Top 5 per category = 15 total outreach pool
+  const pool = Object.keys(CATEGORIES).flatMap(key =>
+    state.creators
+      .filter(c => c.category === key && c.status !== 'declined')
+      .sort((a, b) => {
+        const to = { A: 0, B: 1, C: 2 };
+        const td = (to[a.tier] ?? 3) - (to[b.tier] ?? 3);
+        return td !== 0 ? td : (b.totalScore || 0) - (a.totalScore || 0);
+      })
+      .slice(0, 5)
+  );
+
+  const sent = pool.filter(c => ['outreached', 'accepted', 'declined'].includes(c.status)).length;
+
+  document.getElementById('outreachCounter').innerHTML = `
+    <span class="outreach-count">${sent}</span>
+    <span class="outreach-total"> / ${WEEKLY_OUTREACH_TARGET} DMs</span>
+  `;
+
+  const rows = Object.entries(CATEGORIES).map(([key, label]) => {
+    const catPool = pool.filter(c => c.category === key);
+    if (!catPool.length) return `
+      <div class="outreach-cat">
+        <h3>${label}</h3>
+        <p class="empty">No creators shortlisted yet. Add creators and score them to populate this list.</p>
+      </div>
+    `;
+    return `
+      <div class="outreach-cat">
+        <h3>${label}</h3>
+        ${catPool.map(c => `
+          <div class="outreach-row status-row-${c.status}">
+            <div class="outreach-info">
+              <strong>${escHtml(c.name)}</strong>
+              <span class="tier-badge tier-${c.tier?.toLowerCase()}">${c.tier}-Tier</span>
+              ${c.url ? `<a href="${escHtml(c.url)}" target="_blank" rel="noopener" class="outreach-url">${escHtml(c.url)}</a>` : ''}
+            </div>
+            <select class="status-select" data-setstatus="${c.id}" onchange="handleOutreachStatus(this)">
+              ${Object.entries(STATUS_LABELS).map(([v, l]) =>
+                `<option value="${v}" ${c.status === v ? 'selected' : ''}>${l}</option>`
+              ).join('')}
+            </select>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }).join('');
+
+  document.getElementById('outreachList').innerHTML = rows;
+}
+
+function handleOutreachStatus(sel) {
+  setStatus(sel.dataset.setstatus, sel.value);
+  renderOutreach();
+}
+
+// ─── Sharon Handoff Email ─────────────────────────────────────────────────────
+
+document.getElementById('generateHandoff').addEventListener('click', () => {
+  const card      = document.getElementById('handoffCard');
+  const pre       = document.getElementById('handoffText');
+  const weekLabel = getWeekLabel();
+
+  const outreached = state.creators.filter(c =>
+    ['outreached', 'accepted'].includes(c.status)
+  );
+
+  let email = `Subject: UGC Creator Outreach – Week of ${weekLabel}\n\n`;
+  email += `Hi Sharon,\n\nHere is this week's UGC creator outreach summary. Please follow up on any acceptances and let me know if you need additional info.\n\n`;
+  email += `Target: ${WEEKLY_OUTREACH_TARGET} DMs | Sent: ${outreached.length}\n`;
+  email += `─`.repeat(60) + '\n\n';
+
+  Object.entries(CATEGORIES).forEach(([key, label]) => {
+    const catList = outreached.filter(c => c.category === key);
+    email += `[ ${label.toUpperCase()} ]\n`;
+    if (!catList.length) {
+      email += `  (none this week)\n\n`;
+      return;
+    }
+    catList.forEach((c, i) => {
+      email += `\n  ${i + 1}. ${c.name}  |  ${c.tier}-Tier  |  Score: ${c.totalScore}/${MAX_SCORE}\n`;
+      if (c.url)       email += `     Profile:   ${c.url}\n`;
+      if (c.platforms?.length) email += `     Platforms: ${c.platforms.map(p => PLATFORM_LABELS[p]).join(', ')}\n`;
+      if (c.followers) email += `     Followers: ${fmtFollowers(c.followers)}\n`;
+      if (c.location)  email += `     Location:  ${c.location}\n`;
+      if (c.gender)    email += `     Gender:    ${c.gender}\n`;
+      email += `     Status:    ${STATUS_LABELS[c.status]}\n`;
+
+      // Score breakdown
+      email += `     Scores:    `;
+      email += SCORE_CRITERIA.map(cr => `${cr.label} ${c.scores?.[cr.key] || 0}/5`).join(' | ');
+      email += '\n';
+
+      if (c.notes) email += `     Notes:     ${c.notes}\n`;
+    });
+    email += '\n';
+  });
+
+  email += `─`.repeat(60) + '\n';
+  email += `Generated: ${new Date().toLocaleString('en-US')}\n`;
+  email += `Arrangement: $200 raw UGC license (no posting required)\n`;
+
+  pre.textContent = email;
+  card.classList.remove('hidden');
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
+document.getElementById('copyHandoff').addEventListener('click', function () {
+  navigator.clipboard.writeText(document.getElementById('handoffText').textContent).then(() => {
+    this.textContent = 'Copied!';
+    setTimeout(() => { this.textContent = 'Copy to Clipboard'; }, 2000);
+  });
+});
+
+// ─── Init ─────────────────────────────────────────────────────────────────────
+
+loadState();
+document.getElementById('weekLabel').textContent = getWeekLabel();
+buildScoringGrid();
+renderDashboard();

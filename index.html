@@ -3,115 +3,222 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Financial Savings Planner</title>
+  <title>UGC Creator Search Tool</title>
   <link rel="stylesheet" href="style.css" />
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 </head>
 <body>
   <div class="app">
     <header>
-      <h1>Financial Savings Planner</h1>
-      <p class="subtitle">Calculate exactly how much you need to save each month to reach your goal</p>
+      <div class="header-top">
+        <div class="header-brand">
+          <h1>UGC Creator Search</h1>
+          <p class="subtitle">Find, score &amp; track creators for Wave / Pulse campaigns</p>
+        </div>
+        <div class="week-badge">
+          <span class="week-label">Week of</span>
+          <span id="weekLabel">—</span>
+        </div>
+      </div>
+      <nav class="tabs">
+        <button class="tab active" data-tab="dashboard">Dashboard</button>
+        <button class="tab" data-tab="add">+ Add Creator</button>
+        <button class="tab" data-tab="creators">All Creators</button>
+        <button class="tab" data-tab="shortlist">Shortlist</button>
+        <button class="tab" data-tab="outreach">Outreach</button>
+      </nav>
     </header>
 
     <main>
-      <section class="card form-card">
-        <h2>Your Details</h2>
-        <form id="plannerForm">
-          <div class="form-grid">
-            <div class="field-group">
-              <h3>About You</h3>
-              <div class="field">
-                <label for="currentAge">Current Age</label>
-                <input type="number" id="currentAge" value="25" min="1" max="99" required />
-              </div>
-              <div class="field">
-                <label for="targetAge">Target Age <span class="hint">(when you want to reach your goal)</span></label>
-                <input type="number" id="targetAge" value="50" min="2" max="100" required />
-              </div>
-            </div>
 
-            <div class="field-group">
-              <h3>Savings Goal</h3>
-              <div class="field">
-                <label for="currentSavings">Current Savings ($)</label>
-                <input type="number" id="currentSavings" value="5000" min="0" required />
-              </div>
-              <div class="field">
-                <label for="targetAmount">Target Amount ($)</label>
-                <input type="number" id="targetAmount" value="500000" min="1" required />
-              </div>
-            </div>
-
-            <div class="field-group">
-              <h3>Income &amp; Expenses</h3>
-              <div class="field">
-                <label for="monthlyIncome">Monthly Take-Home Income ($)</label>
-                <input type="number" id="monthlyIncome" value="4000" min="0" required />
-              </div>
-              <div class="field">
-                <label for="monthlyExpenses">Monthly Expenses ($)</label>
-                <input type="number" id="monthlyExpenses" value="2500" min="0" required />
-              </div>
-            </div>
-
-            <div class="field-group">
-              <h3>Investment Settings</h3>
-              <div class="field">
-                <label for="annualReturn">Expected Annual Return (%)</label>
-                <input type="number" id="annualReturn" value="7" min="0" max="30" step="0.1" required />
-                <span class="hint">Historical stock market avg ~7% (inflation-adjusted). Conservative: 4%, Moderate: 6%, Aggressive: 9%</span>
-              </div>
-              <div class="field">
-                <label for="inflationRate">Annual Inflation Rate (%)</label>
-                <input type="number" id="inflationRate" value="2.5" min="0" max="20" step="0.1" required />
-              </div>
-            </div>
-          </div>
-
-          <button type="submit" class="btn-primary">Generate My Plan</button>
-        </form>
-      </section>
-
-      <section class="results hidden" id="results">
-        <div class="summary-grid" id="summaryCards"></div>
-
-        <div class="card chart-card">
-          <h2>Savings Growth Projection</h2>
-          <canvas id="savingsChart"></canvas>
-        </div>
-
+      <!-- ── Dashboard ──────────────────────────────────────────────── -->
+      <section id="tab-dashboard" class="tab-content active">
+        <div class="stat-grid" id="dashStats"></div>
         <div class="two-col">
           <div class="card">
-            <h2>Budget Analysis</h2>
-            <div id="budgetAnalysis"></div>
+            <h2>Weekly Research Progress</h2>
+            <div id="weeklyProgress"></div>
           </div>
           <div class="card">
-            <h2>Recommendations</h2>
-            <ul id="recommendations" class="recommendation-list"></ul>
+            <h2>Category Breakdown</h2>
+            <div id="categoryBreakdown"></div>
           </div>
         </div>
-
         <div class="card">
-          <h2>Year-by-Year Breakdown</h2>
-          <div class="table-wrapper">
-            <table id="breakdownTable">
-              <thead>
-                <tr>
-                  <th>Age</th>
-                  <th>Year</th>
-                  <th>Monthly Contribution</th>
-                  <th>Total Contributed</th>
-                  <th>Investment Returns</th>
-                  <th>Total Savings</th>
-                  <th>Progress</th>
-                </tr>
-              </thead>
-              <tbody id="breakdownBody"></tbody>
-            </table>
+          <h2>Top A-Tier Creators</h2>
+          <div id="dashATier"></div>
+        </div>
+      </section>
+
+      <!-- ── Add / Edit Creator ─────────────────────────────────────── -->
+      <section id="tab-add" class="tab-content">
+        <div class="card">
+          <h2 id="formTitle">Add New Creator</h2>
+          <form id="creatorForm" novalidate>
+            <input type="hidden" id="editId" />
+
+            <div class="form-grid-3">
+              <div class="field">
+                <label>Name / Handle <span class="req">*</span></label>
+                <input type="text" id="fName" placeholder="e.g. Ryan Wasoba" required />
+              </div>
+              <div class="field">
+                <label>Profile URL</label>
+                <input type="text" id="fUrl" placeholder="https://www.instagram.com/..." />
+              </div>
+              <div class="field">
+                <label>Platform(s)</label>
+                <div class="checkbox-group">
+                  <label class="check-label"><input type="checkbox" name="platform" value="instagram" /> Instagram</label>
+                  <label class="check-label"><input type="checkbox" name="platform" value="tiktok" /> TikTok</label>
+                  <label class="check-label"><input type="checkbox" name="platform" value="youtube" /> YouTube</label>
+                  <label class="check-label"><input type="checkbox" name="platform" value="facebook" /> Facebook</label>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-grid-3">
+              <div class="field">
+                <label>Category <span class="req">*</span></label>
+                <select id="fCategory" required>
+                  <option value="">Select category…</option>
+                  <option value="wave-gaming">Wave/Wave Pro – Gaming</option>
+                  <option value="wave-musician">Wave/Wave Pro – Musician</option>
+                  <option value="pulse-musician">Pulse – Musician</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Follower Count</label>
+                <input type="number" id="fFollowers" placeholder="e.g. 45000" min="0" />
+              </div>
+              <div class="field">
+                <label>Location / Country</label>
+                <input type="text" id="fLocation" placeholder="e.g. United States" />
+              </div>
+            </div>
+
+            <div class="form-grid-3">
+              <div class="field">
+                <label>Gender</label>
+                <select id="fGender">
+                  <option value="">Unknown</option>
+                  <option value="male">Male</option>
+                  <option value="female">Female</option>
+                  <option value="other">Other / N/A</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Posts Recently? <span class="hint-inline">(within 30 days)</span></label>
+                <select id="fRecent">
+                  <option value="yes">Yes – active</option>
+                  <option value="no">No – inactive</option>
+                  <option value="unknown">Unknown</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Competing Brand Deals?</label>
+                <select id="fCompeting">
+                  <option value="no">No</option>
+                  <option value="some">Some</option>
+                  <option value="yes">Yes – many</option>
+                  <option value="unknown">Unknown</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Notes <span class="hint-inline">(personality, content style, observations)</span></label>
+              <textarea id="fNotes" rows="2" placeholder="Strong camera presence, humorous skits, posts daily reels…"></textarea>
+            </div>
+
+            <!-- Scoring Rubric -->
+            <div class="scoring-section">
+              <h3>Scoring Rubric</h3>
+              <p class="scoring-desc">Rate each dimension 1 (poor) → 5 (excellent). Tier is auto-assigned.</p>
+              <div class="scoring-grid" id="scoringGrid"></div>
+              <div class="score-summary-row">
+                <span class="score-summary-label">Total Score:</span>
+                <span id="totalScoreDisplay" class="score-total-val">—</span>
+                <span id="tierDisplay" class="tier-badge">—</span>
+                <span class="score-rubric-hint">A ≥ 28 &nbsp;|&nbsp; B ≥ 21 &nbsp;|&nbsp; C &lt; 21 &nbsp;(out of 35)</span>
+              </div>
+            </div>
+
+            <div class="form-footer">
+              <button type="button" class="btn-ghost" id="cancelEdit">Cancel</button>
+              <button type="submit" class="btn-primary" id="formSubmitBtn">Save Creator</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- ── All Creators ───────────────────────────────────────────── -->
+      <section id="tab-creators" class="tab-content">
+        <div class="filters-bar card">
+          <input type="search" id="searchInput" placeholder="Search name, URL, notes…" />
+          <select id="filterCategory">
+            <option value="">All Categories</option>
+            <option value="wave-gaming">Wave/Wave Pro – Gaming</option>
+            <option value="wave-musician">Wave/Wave Pro – Musician</option>
+            <option value="pulse-musician">Pulse – Musician</option>
+          </select>
+          <select id="filterTier">
+            <option value="">All Tiers</option>
+            <option value="A">A-Tier</option>
+            <option value="B">B-Tier</option>
+            <option value="C">C-Tier</option>
+          </select>
+          <select id="filterStatus">
+            <option value="">All Statuses</option>
+            <option value="researched">Researched</option>
+            <option value="shortlisted">Shortlisted</option>
+            <option value="outreached">Outreached</option>
+            <option value="accepted">Accepted</option>
+            <option value="declined">Declined</option>
+          </select>
+          <select id="filterPlatform">
+            <option value="">All Platforms</option>
+            <option value="instagram">Instagram</option>
+            <option value="tiktok">TikTok</option>
+            <option value="youtube">YouTube</option>
+            <option value="facebook">Facebook</option>
+          </select>
+        </div>
+        <div id="creatorCount" class="result-count"></div>
+        <div id="creatorList"></div>
+      </section>
+
+      <!-- ── Shortlist ──────────────────────────────────────────────── -->
+      <section id="tab-shortlist" class="tab-content">
+        <div class="shortlist-intro card">
+          <p>Top <strong>5 creators per category</strong> for outreach this week — A-tier prioritised, then B-tier. 15 total DMs target per week.</p>
+        </div>
+        <div id="shortlistContent"></div>
+      </section>
+
+      <!-- ── Outreach ───────────────────────────────────────────────── -->
+      <section id="tab-outreach" class="tab-content">
+        <div class="card">
+          <div class="outreach-header">
+            <div>
+              <h2>Outreach Tracker</h2>
+              <p class="section-hint">Track the 15 DMs sent this week. Change status then generate the Sharon handoff email.</p>
+            </div>
+            <div id="outreachCounter" class="outreach-counter"></div>
+          </div>
+          <div id="outreachList"></div>
+          <div class="outreach-actions">
+            <button class="btn-primary" id="generateHandoff">Generate Sharon Handoff Email</button>
+          </div>
+        </div>
+        <div class="card hidden" id="handoffCard">
+          <h2>Sharon Handoff Email</h2>
+          <pre id="handoffText" class="handoff-pre"></pre>
+          <div class="handoff-actions">
+            <button class="btn-ghost" id="copyHandoff">Copy to Clipboard</button>
           </div>
         </div>
       </section>
+
     </main>
   </div>
 
